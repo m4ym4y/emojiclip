@@ -16,11 +16,58 @@ fn main() {
         .application_id("com.emojiclip.app")
         .build();
 
-    app.connect_activate(build_ui);
+    app.add_main_option(
+        "stdout",
+        glib::Char::from(0u8),
+        glib::OptionFlags::empty(),
+        glib::OptionArg::None,
+        "Print selected emoji to stdout instead of copying",
+        None,
+    );
+
+    app.add_main_option(
+        "cmd",
+        glib::Char::from(0u8),
+        glib::OptionFlags::empty(),
+        glib::OptionArg::String,
+        "Run COMMAND with the selected emoji as its last argument",
+        Some("COMMAND"),
+    );
+
+    app.set_option_context_description(Some(
+        "Examples:\n  emojiclip --stdout\n  emojiclip --cmd 'wl-copy -o'",
+    ));
+
+    let stdout_mode = Rc::new(Cell::new(false));
+    let cmd: Rc<RefCell<Option<Vec<String>>>> = Rc::new(RefCell::new(None));
+
+    {
+        let stdout_mode = stdout_mode.clone();
+        let cmd = cmd.clone();
+        app.connect_handle_local_options(move |_, options| {
+            if options.contains("stdout") {
+                stdout_mode.set(true);
+            }
+            if let Ok(Some(raw)) = options.lookup::<String>("cmd") {
+                let cmd_vec: Vec<String> = raw.split_whitespace().map(String::from).collect();
+                *cmd.borrow_mut() = Some(cmd_vec);
+            }
+            -1
+        });
+    }
+
+    {
+        let stdout_mode = stdout_mode.clone();
+        let cmd = cmd.clone();
+        app.connect_activate(move |app| {
+            build_ui(app, stdout_mode.get(), cmd.borrow().clone());
+        });
+    }
+
     app.run();
 }
 
-fn build_ui(app: &Application) {
+fn build_ui(app: &Application, stdout_mode: bool, cmd: Option<Vec<String>>) {
     // CSS for emoji sizing
     let css = CssProvider::new();
     css.load_from_data(
@@ -136,9 +183,10 @@ fn build_ui(app: &Application) {
 
     // Click/activate to copy and quit
     let app_for_click = app.clone();
+    let cmd_for_click = cmd.clone();
     flowbox.connect_child_activated(move |_, child| {
         if let Some(label) = child.child().and_downcast::<Label>() {
-            copy_and_quit(&label.text(), &app_for_click);
+            copy_and_quit(&label.text(), &app_for_click, stdout_mode, &cmd_for_click);
         }
     });
 
@@ -148,7 +196,7 @@ fn build_ui(app: &Application) {
     search_entry.connect_activate(move |_| {
         if let Some(child) = flowbox_for_activate.selected_children().first() {
             if let Some(label) = child.child().and_downcast::<Label>() {
-                copy_and_quit(&label.text(), &app_for_enter);
+                copy_and_quit(&label.text(), &app_for_enter, stdout_mode, &cmd);
             }
         }
     });
@@ -237,8 +285,16 @@ fn matches_filter(child: &gtk::FlowBoxChild, query: &str) -> bool {
         .unwrap_or(false)
 }
 
-fn copy_and_quit(text: &str, app: &Application) {
-    if let Some(display) = gdk::Display::default() {
+fn copy_and_quit(text: &str, app: &Application, stdout_mode: bool, cmd: &Option<Vec<String>>) {
+    if stdout_mode {
+        print!("{}", text);
+    } else if let Some(cmd_args) = cmd {
+        if let Some((program, args)) = cmd_args.split_first() {
+            let mut child_args: Vec<&str> = args.iter().map(|s| s.as_str()).collect();
+            child_args.push(text);
+            let _ = std::process::Command::new(program).args(&child_args).spawn();
+        }
+    } else if let Some(display) = gdk::Display::default() {
         display.clipboard().set_text(text);
     }
     app.quit();
